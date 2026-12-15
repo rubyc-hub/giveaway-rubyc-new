@@ -29,14 +29,25 @@ class DatabaseTests(unittest.TestCase):
         self.assertTrue(self.database.finish_giveaway(giveaway_id, [42]))
         self.assertFalse(self.database.add_entry(giveaway_id, 43))
 
-    def test_dashboard_request_queue_lifecycle(self):
-        request_id = self.database.enqueue("end", {"giveaway_id": 7})
-        request = self.database.next_request()
-        self.assertEqual(request["id"], request_id)
-        self.assertEqual(request["status"], "pending")
-        self.database.update_request(request_id, "failed", "not active")
-        self.assertIsNone(self.database.next_request())
-        self.assertEqual(self.database.recent_requests()[0]["error"], "not active")
+    def test_metrics_and_giveaway_listing_include_participant_counts(self):
+        first = self.database.create_giveaway(1, 2, "Prize 1", 1, 3, 4_000_000_000)
+        second = self.database.create_giveaway(1, 2, "Prize 2", 2, 3, 4_000_000_000)
+        self.database.add_entry(first, 42)
+        self.database.add_entry(second, 43)
+        self.database.finish_giveaway(second, [43])
+
+        rows = {row["id"]: row for row in self.database.list_giveaways()}
+        self.assertEqual(rows[first]["entrant_count"], 1)
+        self.assertEqual(rows[second]["entrant_count"], 1)
+        self.assertEqual(
+            self.database.metrics(),
+            {
+                "active_giveaways": 1,
+                "ended_giveaways": 1,
+                "active_entries": 1,
+                "total_entries": 2,
+            },
+        )
 
 
 if __name__ == "__main__":

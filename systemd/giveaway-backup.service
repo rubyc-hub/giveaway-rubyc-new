@@ -1,0 +1,16 @@
+[Unit]
+Description=Backup Discord Giveaway SQLite database
+After=local-fs.target
+
+[Service]
+Type=oneshot
+User=giveaway
+Group=giveaway
+WorkingDirectory=/opt/giveaway-bot
+EnvironmentFile=/opt/giveaway-bot/.env
+ExecStart=/opt/giveaway-bot/.venv/bin/python /opt/giveaway-bot/backup.py
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/opt/giveaway-bot/data /var/backups/giveaway-bot
