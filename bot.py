@@ -1,12 +1,15 @@
 import io
+import hmac
 import json
 import logging
 import os
 import random
+import ssl
 import time
 from datetime import datetime, timezone
 
 import discord
+from aiohttp import web
 from discord import app_commands
 from discord.ext import commands, tasks
 from dotenv import load_dotenv
@@ -37,9 +40,13 @@ if not TOKEN:
 MANAGER_ID = required_int("giveaway_manager_id")
 GIVEAWAY_CHANNEL_ID = required_int("giveaway_channel_id")
 LOG_CHANNEL_ID = required_int("giveaway_log_channel_id")
+GUILD_ID = required_int("DISCORD_GUILD_ID")
 PING_ID = os.getenv("giveaway_ping_id", "").strip()
 if PING_ID and not PING_ID.isdecimal():
     raise RuntimeError("giveaway_ping_id must be a numeric Discord role or user ID")
+API_TOKEN = os.getenv("BOT_API_TOKEN", "").strip()
+if len(API_TOKEN) < 32:
+    raise RuntimeError("BOT_API_TOKEN must contain at least 32 characters")
 
 
 def make_embed(row: dict, ended: bool = False) -> discord.Embed:
@@ -122,12 +129,109 @@ class GiveawayBot(commands.Bot):
             if row["message_id"]:
                 self.add_view(GiveawayView(row["id"]), message_id=row["message_id"])
         await self.tree.sync()
-        process_dashboard_requests.start()
         finish_expired_giveaways.start()
+        api = web.Application(middlewares=[dashboard_api_auth], client_max_size=16 * 1024)
+        api.router.add_get("/api/giveaways", api_list_giveaways)
+        api.router.add_get("/api/metrics", api_metrics)
+        api.router.add_post("/api/giveaways", api_create_giveaway)
+        api.router.add_post("/api/giveaways/{giveaway_id:\\d+}/end", api_end_giveaway)
+        self.api_runner = web.AppRunner(api)
+        await self.api_runner.setup()
+        api_host = os.getenv("BOT_API_HOST", "127.0.0.1")
+        cert_path = os.getenv("BOT_API_TLS_CERT", "").strip()
+        key_path = os.getenv("BOT_API_TLS_KEY", "").strip()
+        if bool(cert_path) != bool(key_path):
+            raise RuntimeError("BOT_API_TLS_CERT and BOT_API_TLS_KEY must be configured together")
+        tls_context = None
+        if cert_path and key_path:
+            tls_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            tls_context.load_cert_chain(cert_path, key_path)
+        elif api_host not in {"127.0.0.1", "::1", "localhost"}:
+            raise RuntimeError("A TLS certificate is required when BOT_API_HOST is not loopback")
+        self.api_site = web.TCPSite(
+            self.api_runner,
+            api_host,
+            int(os.getenv("BOT_API_PORT", "8090")),
+            ssl_context=tls_context,
+        )
+        await self.api_site.start()
+        logger.info("Dashboard API listening on %s:%s", api_host, os.getenv("BOT_API_PORT", "8090"))
+
+    async def close(self):
+        if getattr(self, "api_runner", None):
+            await self.api_runner.cleanup()
+        await super().close()
 
 
 intents = discord.Intents.default()
 bot = GiveawayBot(command_prefix="!", intents=intents)
+
+
+@web.middleware
+async def dashboard_api_auth(request: web.Request, handler):
+    supplied = request.headers.get("Authorization", "")
+    if not hmac.compare_digest(supplied, f"Bearer {API_TOKEN}"):
+        raise web.HTTPUnauthorized(text="Authentication required")
+    return await handler(request)
+
+
+async def api_list_giveaways(request: web.Request):
+    return web.json_response([dict(row) for row in database.list_giveaways()])
+
+
+async def api_metrics(request: web.Request):
+    return web.json_response(database.metrics())
+
+
+async def api_create_giveaway(request: web.Request):
+    try:
+        payload = await request.json()
+        if not isinstance(payload, dict):
+            raise ValueError("JSON object required")
+        prize = payload["prize"]
+        winner_count = payload["winner_count"]
+        duration_seconds = payload["duration_seconds"]
+    except (KeyError, TypeError, ValueError):
+        raise web.HTTPBadRequest(text="Invalid giveaway data")
+    if (
+        not isinstance(prize, str)
+        or not prize.strip()
+        or len(prize.strip()) > 200
+        or isinstance(winner_count, bool)
+        or not isinstance(winner_count, int)
+        or isinstance(duration_seconds, bool)
+        or not isinstance(duration_seconds, int)
+        or not 1 <= winner_count <= 20
+        or not 60 <= duration_seconds <= 365 * 86400
+    ):
+        raise web.HTTPBadRequest(text="Invalid giveaway data")
+    if not bot.is_ready():
+        raise web.HTTPServiceUnavailable(text="Discord bot is not ready")
+    guild = bot.get_guild(GUILD_ID)
+    if guild is None:
+        raise web.HTTPServiceUnavailable(text="Bot is not connected to the configured server")
+    try:
+        giveaway_id = await post_giveaway(
+            guild, prize.strip(), winner_count, duration_seconds, MANAGER_ID
+        )
+    except Exception:
+        logger.exception("Dashboard API could not create giveaway")
+        raise web.HTTPBadGateway(text="Could not post giveaway")
+    return web.json_response({"id": giveaway_id}, status=201)
+
+
+async def api_end_giveaway(request: web.Request):
+    giveaway_id = int(request.match_info["giveaway_id"])
+    if not bot.is_ready():
+        raise web.HTTPServiceUnavailable(text="Discord bot is not ready")
+    try:
+        ended = await end_giveaway(giveaway_id)
+    except Exception:
+        logger.exception("Dashboard API could not end giveaway %s", giveaway_id)
+        raise web.HTTPBadGateway(text="Could not end giveaway")
+    if not ended:
+        raise web.HTTPNotFound(text="Active giveaway not found")
+    return web.json_response({"id": giveaway_id, "status": "ended"})
 
 
 def can_manage(interaction: discord.Interaction) -> bool:
@@ -297,33 +401,6 @@ async def finish_expired_giveaways():
                 logger.exception("Could not finish giveaway %s", row["id"])
 
 
-@tasks.loop(seconds=2)
-async def process_dashboard_requests():
-    request = database.next_request()
-    if not request:
-        return
-    request_id = request["id"]
-    try:
-        payload = json.loads(request["payload"])
-        if request["action"] == "create":
-            guild = bot.get_guild(payload["guild_id"])
-            if guild is None:
-                raise RuntimeError("Bot ist nicht auf dem konfigurierten Server.")
-            await post_giveaway(
-                guild, payload["prize"], payload["winner_count"], payload["duration_seconds"], MANAGER_ID
-            )
-        elif request["action"] == "end":
-            if not await end_giveaway(int(payload["giveaway_id"])):
-                raise RuntimeError("Giveaway ist nicht aktiv oder wurde nicht gefunden.")
-        else:
-            raise RuntimeError("Unbekannte Dashboard-Aktion.")
-        database.update_request(request_id, "done")
-    except Exception as exc:
-        logger.exception("Dashboard request %s failed", request_id)
-        database.update_request(request_id, "failed", str(exc)[:500])
-
-
-@process_dashboard_requests.before_loop
 @finish_expired_giveaways.before_loop
 async def before_background_tasks():
     await bot.wait_until_ready()

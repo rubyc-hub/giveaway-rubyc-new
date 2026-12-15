@@ -7,16 +7,15 @@ Wants=network-online.target
 Type=simple
 User=giveaway
 Group=giveaway
-WorkingDirectory=/opt/giveaway-bot
-EnvironmentFile=/opt/giveaway-bot/.env
-ExecStart=/opt/giveaway-bot/.venv/bin/python /opt/giveaway-bot/dashboard.py
+WorkingDirectory=/opt/giveaway-dashboard
+EnvironmentFile=/opt/giveaway-dashboard/.env
+ExecStart=/opt/giveaway-dashboard/.venv/bin/python /opt/giveaway-dashboard/dashboard.py
 Restart=on-failure
 RestartSec=5
 UMask=0077
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
-ReadWritePaths=/opt/giveaway-bot/data
 
 [Install]
 WantedBy=multi-user.target

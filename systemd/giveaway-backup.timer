@@ -1,0 +1,11 @@
+[Unit]
+Description=Run daily Discord Giveaway database backup
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=15m
+Persistent=true
+Unit=giveaway-backup.service
+
+[Install]
+WantedBy=timers.target

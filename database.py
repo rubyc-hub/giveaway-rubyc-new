@@ -3,7 +3,6 @@ import os
 import sqlite3
 import time
 from pathlib import Path
-from typing import Any
 
 
 DATABASE_PATH = Path(os.getenv("DATABASE_PATH", "data/giveaways.sqlite3"))
@@ -39,14 +38,6 @@ def initialize() -> None:
                 giveaway_id INTEGER NOT NULL REFERENCES giveaways(id) ON DELETE CASCADE,
                 user_id INTEGER NOT NULL,
                 PRIMARY KEY (giveaway_id, user_id)
-            );
-            CREATE TABLE IF NOT EXISTS dashboard_requests (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                action TEXT NOT NULL,
-                payload TEXT NOT NULL,
-                status TEXT NOT NULL DEFAULT 'pending',
-                error TEXT,
-                created_at INTEGER NOT NULL
             );
             """
         )
@@ -126,41 +117,24 @@ def finish_giveaway(giveaway_id: int, winners: list[int]) -> bool:
         return cursor.rowcount == 1
 
 
-def enqueue(action: str, payload: dict[str, Any]) -> int:
-    with connect() as db:
-        cursor = db.execute(
-            "INSERT INTO dashboard_requests (action, payload, created_at) VALUES (?, ?, ?)",
-            (action, json.dumps(payload), int(time.time())),
-        )
-        return int(cursor.lastrowid)
-
-
-def next_request() -> sqlite3.Row | None:
+def list_giveaways(limit: int = 500) -> list[sqlite3.Row]:
     with connect() as db:
         return db.execute(
-            "SELECT * FROM dashboard_requests WHERE status = 'pending' ORDER BY id LIMIT 1"
-        ).fetchone()
-
-
-def update_request(request_id: int, status: str, error: str | None = None) -> None:
-    with connect() as db:
-        db.execute(
-            "UPDATE dashboard_requests SET status = ?, error = ? WHERE id = ?",
-            (status, error, request_id),
-        )
-
-
-def list_giveaways(limit: int = 100) -> list[sqlite3.Row]:
-    with connect() as db:
-        return db.execute(
-            "SELECT * FROM giveaways ORDER BY created_at DESC LIMIT ?", (limit,)
-        ).fetchall()
-
-
-def recent_requests(limit: int = 10) -> list[sqlite3.Row]:
-    with connect() as db:
-        return db.execute(
-            """SELECT id, action, status, error, created_at FROM dashboard_requests
-               ORDER BY id DESC LIMIT ?""",
+            """SELECT g.*, COUNT(e.user_id) AS entrant_count
+               FROM giveaways g LEFT JOIN entries e ON e.giveaway_id = g.id
+               GROUP BY g.id ORDER BY g.created_at DESC LIMIT ?""",
             (limit,),
         ).fetchall()
+
+
+def metrics() -> dict[str, int]:
+    with connect() as db:
+        row = db.execute(
+            """SELECT
+                   (SELECT COUNT(*) FROM giveaways WHERE status = 'active') AS active_giveaways,
+                   (SELECT COUNT(*) FROM giveaways WHERE status = 'ended') AS ended_giveaways,
+                   (SELECT COUNT(*) FROM entries e JOIN giveaways g ON g.id = e.giveaway_id
+                    WHERE g.status = 'active') AS active_entries,
+                   (SELECT COUNT(*) FROM entries) AS total_entries"""
+        ).fetchone()
+        return {key: int(row[key]) for key in row.keys()}
