@@ -79,16 +79,28 @@ sudo nginx -t && sudo systemctl reload nginx
 
 ## Separaten Dashboard-Host installieren
 
-### Mit Plesk (ohne SSH)
+### Mit Plesk/PHP (ohne SSH)
 
-Voraussetzung ist, dass dein Plesk-Tarif **Python-Unterstützung / Python App** anbietet. In Plesk für die Domain unter **Websites & Domains → Python** die Python-Anwendung aktivieren und Python 3.11+ auswählen. Wenn die Python-Option fehlt, muss MC-Host24 sie für deinen Tarif freischalten; ohne Python-App-Unterstützung kann Plesk dieses Flask-Dashboard nicht ausführen.
+Für den Plesk-Webhost ist **keine Python-App und kein SSH** erforderlich. Verwende `plesk-php/index.php`; PHP-cURL muss in Plesk aktiviert sein (unter **Websites & Domains → PHP-Einstellungen** die Erweiterung cURL/PHP-CURL aktivieren oder MC-Host24 darum bitten). Erforderlich ist PHP 8.1 oder neuer.
 
-1. Im Plesk-Dateimanager die Repository-Dateien auf dem **Dashboard-Host** in ein Anwendungsverzeichnis hochladen, beispielsweise `giveaway-dashboard`. Nicht auf dem Bot-Host installieren und nicht die Bot-`.env` übertragen. Das Verzeichnis möglichst außerhalb des öffentlich ausgelieferten `httpdocs` anlegen; wenn Plesk das nicht zulässt, die Anwendung in einem Unterverzeichnis anlegen und den Zugriff auf `.env`, Python-Dateien und virtuelle Umgebung durch Webserver-Regeln sperren.
-2. Unter **Websites & Domains → Python** als Anwendungsstamm das Verzeichnis wählen, als Startup-Datei `dashboard.py` und als WSGI-Einstiegspunkt `app` eintragen. Im Plesk-Dialog **Requirements installieren** ausführen lassen (`requirements.txt` liegt im Anwendungsstamm) und anschließend **App neu starten**. Plesk stellt den Python-Prozess bereit; die systemd-Unit `giveaway-dashboard.service` ist auf diesem Host nicht erforderlich.
-3. Lege im Plesk-Dateimanager eine private Env-Datei außerhalb von `httpdocs` an, z. B. `private/dashboard.env`. Trage dort `BOT_API_URL=https://bot-api.example.com/api`, das mit dem Bot-Host geteilte `BOT_API_TOKEN` und voneinander verschiedene `DASHBOARD_MANAGER_TOKEN`, `DASHBOARD_VIEW_TOKEN` und `DASHBOARD_SESSION_SECRET` ein. Lege zusätzlich `DASHBOARD_HOST=127.0.0.1`, `DASHBOARD_PORT=8080` und `DASHBOARD_COOKIE_SECURE=true` fest. Keine `DISCORD_TOKEN`- oder `DATABASE_PATH`-Werte auf den Dashboard-Host kopieren. In den Python-App-Einstellungen die Umgebungsvariable `DOTENV_PATH` auf den vollständigen Pfad dieser Datei setzen, etwa `/var/www/vhosts/DEINE-DOMAIN/private/dashboard.env`. Zugriff auf die Env-Datei auf den Plesk-Systembenutzer der Domain beschränken.
-4. In der Plesk-Hostingkonfiguration den Domain-Webroot per HTTPS auf die von Plesk verwaltete Python-App routen. Das Domain-Zertifikat schützt die Verbindung zwischen Browser und Dashboard. Für die API-Verbindung vom Dashboard zum Bot ist zusätzlich ein gültiges Zertifikat für `bot-api.example.com` nötig; die Einrichtung der Bot-API und ihres TLS-Reverse-Proxys steht oben. Nach dem Speichern die Python-App neu starten und im Plesk-App-Log auf Import- oder Konfigurationsfehler prüfen.
+1. Im Plesk-Dateimanager den Ordner `plesk-php` öffnen und **nur `index.php` direkt nach `httpdocs/` deiner Dashboard-Domain hochladen**. Dadurch wird die Datei `/httpdocs/index.php`. Keine Bot-Dateien und keine SQLite-Datenbank zum Webhost kopieren.
+2. Im Plesk-Dateimanager neben `httpdocs` einen Ordner `private` anlegen. `plesk-php/config.example.php` lokal herunterladen und als `/private/giveaway-dashboard.php` hochladen. Bearbeite die Datei im Plesk-Dateimanager: `api_url` auf `https://api.DEINE-DOMAIN.TLD/api` setzen, das mit dem Rootserver geteilte API-Token eintragen, und separate Manager- und Nur-Lesen-Tokens setzen. Alle drei Tokens müssen unterschiedliche zufällige Werte (mindestens 32 Zeichen) sein. Beschränke die Dateirechte auf den Plesk-Systembenutzer deiner Domain. Die private Datei liegt bewusst außerhalb von `httpdocs`.
+3. Die Dashboard-Domain in Plesk mit deinem vorhandenen SSL-Zertifikat betreiben. **Dafür ist kein weiteres Zertifikat erforderlich.** Der Browser spricht weiterhin `https://discord-giveaway-dashboard.rubyc.de/`; die PHP-Datei ruft die Bot-API serverseitig über `BOT_API_URL` und verifiziert deren HTTPS-Zertifikat. Für die API wird ein TLS-Endpunkt am Rootserver benötigt, entweder ein separates Zertifikat/Hostname oder ein Proxy mit gültigem Zertifikat. Das Zertifikat der Dashboard-Domain verschlüsselt nicht automatisch die Verbindung zu einem anderen Server.
+4. Im Browser `https://discord-giveaway-dashboard.rubyc.de/` öffnen und mit Manager- oder Nur-Lesen-Token anmelden. Bei „PHP-cURL nicht aktiviert“ die cURL-Erweiterung über Plesk einschalten lassen. Bei API-Verbindungsfehlern `api_url`, DNS, Zertifikat und Rootserver-Firewall prüfen. Die Rootserver-API darf nur über HTTPS erreichbar sein; Port 8090 nicht öffentlich freigeben.
 
-Plesk-Bezeichnungen und freigeschaltete Funktionen unterscheiden sich nach Provider und Tarif. Wenn kein Feld für `DOTENV_PATH` oder keine Python-App-Einstellungen verfügbar sind, frage MC-Host24 nach Python-App-Unterstützung und konfigurierbaren Umgebungsvariablen. Secrets nicht in öffentlich erreichbare Dateien oder Browser-JavaScript schreiben.
+PHP-Konfiguration muss die folgenden Schlüssel als PHP-Array zurückgeben (siehe `plesk-php/config.example.php`):
+
+```php
+<?php
+return [
+    'api_url' => 'https://api.DEINE-DOMAIN.TLD/api',
+    'api_token' => 'DASSELBE_API_TOKEN_WIE_AUF_DEM_ROOTSERVER',
+    'manager_token' => 'EIGENES_MANAGER_TOKEN',
+    'viewer_token' => 'ANDERES_NUR_LESE_TOKEN',
+];
+```
+
+Diese PHP-Datei bleibt in `/private`, nicht in `httpdocs`. Der Plesk-Webserver stellt die Domain-HTTPS-Verbindung bereit; der Rootserver muss zusätzlich eine gültige HTTPS-API unter dem in `api_url` eingetragenen Hostnamen anbieten.
 
 ### Mit Shell-Zugriff
 
