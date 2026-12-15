@@ -79,6 +79,19 @@ sudo nginx -t && sudo systemctl reload nginx
 
 ## Separaten Dashboard-Host installieren
 
+### Mit Plesk (ohne SSH)
+
+Voraussetzung ist, dass dein Plesk-Tarif **Python-Unterstützung / Python App** anbietet. In Plesk für die Domain unter **Websites & Domains → Python** die Python-Anwendung aktivieren und Python 3.11+ auswählen. Wenn die Python-Option fehlt, muss MC-Host24 sie für deinen Tarif freischalten; ohne Python-App-Unterstützung kann Plesk dieses Flask-Dashboard nicht ausführen.
+
+1. Im Plesk-Dateimanager die Repository-Dateien auf dem **Dashboard-Host** in ein Anwendungsverzeichnis hochladen, beispielsweise `giveaway-dashboard`. Nicht auf dem Bot-Host installieren und nicht die Bot-`.env` übertragen. Das Verzeichnis möglichst außerhalb des öffentlich ausgelieferten `httpdocs` anlegen; wenn Plesk das nicht zulässt, die Anwendung in einem Unterverzeichnis anlegen und den Zugriff auf `.env`, Python-Dateien und virtuelle Umgebung durch Webserver-Regeln sperren.
+2. Unter **Websites & Domains → Python** als Anwendungsstamm das Verzeichnis wählen, als Startup-Datei `dashboard.py` und als WSGI-Einstiegspunkt `app` eintragen. Im Plesk-Dialog **Requirements installieren** ausführen lassen (`requirements.txt` liegt im Anwendungsstamm) und anschließend **App neu starten**. Plesk stellt den Python-Prozess bereit; die systemd-Unit `giveaway-dashboard.service` ist auf diesem Host nicht erforderlich.
+3. Lege im Plesk-Dateimanager eine private Env-Datei außerhalb von `httpdocs` an, z. B. `private/dashboard.env`. Trage dort `BOT_API_URL=https://bot-api.example.com/api`, das mit dem Bot-Host geteilte `BOT_API_TOKEN` und voneinander verschiedene `DASHBOARD_MANAGER_TOKEN`, `DASHBOARD_VIEW_TOKEN` und `DASHBOARD_SESSION_SECRET` ein. Lege zusätzlich `DASHBOARD_HOST=127.0.0.1`, `DASHBOARD_PORT=8080` und `DASHBOARD_COOKIE_SECURE=true` fest. Keine `DISCORD_TOKEN`- oder `DATABASE_PATH`-Werte auf den Dashboard-Host kopieren. In den Python-App-Einstellungen die Umgebungsvariable `DOTENV_PATH` auf den vollständigen Pfad dieser Datei setzen, etwa `/var/www/vhosts/DEINE-DOMAIN/private/dashboard.env`. Zugriff auf die Env-Datei auf den Plesk-Systembenutzer der Domain beschränken.
+4. In der Plesk-Hostingkonfiguration den Domain-Webroot per HTTPS auf die von Plesk verwaltete Python-App routen. Das Domain-Zertifikat schützt die Verbindung zwischen Browser und Dashboard. Für die API-Verbindung vom Dashboard zum Bot ist zusätzlich ein gültiges Zertifikat für `bot-api.example.com` nötig; die Einrichtung der Bot-API und ihres TLS-Reverse-Proxys steht oben. Nach dem Speichern die Python-App neu starten und im Plesk-App-Log auf Import- oder Konfigurationsfehler prüfen.
+
+Plesk-Bezeichnungen und freigeschaltete Funktionen unterscheiden sich nach Provider und Tarif. Wenn kein Feld für `DOTENV_PATH` oder keine Python-App-Einstellungen verfügbar sind, frage MC-Host24 nach Python-App-Unterstützung und konfigurierbaren Umgebungsvariablen. Secrets nicht in öffentlich erreichbare Dateien oder Browser-JavaScript schreiben.
+
+### Mit Shell-Zugriff
+
 Auf dem **anderen** Server:
 
 ```sh

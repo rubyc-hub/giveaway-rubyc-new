@@ -11,7 +11,7 @@ import urllib.request
 
 from dotenv import load_dotenv
 
-load_dotenv()
+load_dotenv(os.getenv("DOTENV_PATH") or None)
 
 from flask import Flask, abort, redirect, render_template_string, request, session, url_for
 from waitress import serve
