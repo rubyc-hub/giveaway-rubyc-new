@@ -1,0 +1,22 @@
+[Unit]
+Description=Giveaway Web Dashboard
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=giveaway
+Group=giveaway
+WorkingDirectory=/opt/giveaway-bot
+EnvironmentFile=/opt/giveaway-bot/.env
+ExecStart=/opt/giveaway-bot/.venv/bin/python /opt/giveaway-bot/dashboard.py
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/opt/giveaway-bot/data
+
+[Install]
+WantedBy=multi-user.target
